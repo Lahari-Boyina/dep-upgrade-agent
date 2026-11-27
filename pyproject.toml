@@ -1,0 +1,16 @@
+[project]
+name = "dep-upgrade-agent"
+version = "0.1.0"
+description = "Finds outdated/vulnerable packages, upgrades one by one, runs tests, rolls back failures."
+requires-python = ">=3.9"
+dependencies = ["pip-audit>=2.7", "packaging>=23"]
+
+[project.scripts]
+dep-agent = "dep_agent.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["dep_agent*"]
