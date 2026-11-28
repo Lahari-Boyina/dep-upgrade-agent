@@ -9,7 +9,7 @@ from typing import List, Optional
 
 from .models import Result
 
-ICON = {"upgraded": "✅", "rolled_back": "↩️", "failed": "❌", "skipped": "⏭️"}
+ICON = {"upgraded": "✅", "upgraded_ai_fix": "🤖", "rolled_back": "↩️", "failed": "❌", "skipped": "⏭️"}
 
 
 def write_reports(results: List[Result], out_dir: Path, branch: Optional[str]) -> Path:
@@ -29,6 +29,10 @@ def write_reports(results: List[Result], out_dir: Path, branch: Optional[str]) -
         lines.append(f"| {ICON[r.status]} | {c.name} ({c.ecosystem}) | {c.current} | {c.target} | "
                      f"{c.bump} | {', '.join(c.vuln_ids) or '—'} | {r.status}"
                      f"{' ' + r.commit if r.commit else ''} {r.detail} |")
+    for r in results:
+        if r.status == "upgraded_ai_fix":
+            lines += ["", f"## AI code fix for `{r.candidate.name}`", r.detail,
+                      f"Review the change with `git show {r.commit}`."]
     for r in results:
         if r.test_output_tail:
             lines += ["", f"## Why `{r.candidate.name}` was not upgraded", "```",

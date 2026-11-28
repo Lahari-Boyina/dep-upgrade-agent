@@ -21,7 +21,7 @@ class UpgradeAgent:
     def __init__(self, project: Path, test_cmd: Optional[str] = None, max_bump: str = "major",
                  only_vulnerable: bool = False, dry_run: bool = False, use_branch: bool = True,
                  test_timeout: int = 1800, python: Optional[str] = None,
-                 exclude: Optional[List[str]] = None):
+                 exclude: Optional[List[str]] = None, fixer=None):
         self.project = project.resolve()
         self.test_cmd = test_cmd
         self.max_bump = max_bump
@@ -33,6 +33,7 @@ class UpgradeAgent:
         self.git = Git(self.project)
         self.managers = detect(self.project, python=python)
         self.branch: Optional[str] = None
+        self.fixer = fixer                  # optional AIFixer (step 8c)
 
     # Step 1+2: find outdated and vulnerable packages, merge them --------------
     def discover(self) -> List[Candidate]:
@@ -91,15 +92,33 @@ class UpgradeAgent:
             log.info("   tests pass, committed %s", sha)
             return Result(c, "upgraded", commit=sha)
 
+        # Step 8c: before giving up, let the AI try to adapt the code to the new version.
+        fix_note = ""
+        if self.fixer:
+            log.warning("   tests FAIL, asking AI for a code fix")
+            fix = self.fixer.try_fix(c, test_out, lambda: self.run_tests(m))
+            if fix.fixed:
+                msg = (f"deps({c.ecosystem}): bump {c.name} {c.current} -> {c.target} (with AI code fix)"
+                       f"\n\n{fix.explanation}\n\nFiles changed: {', '.join(fix.files)}")
+                if c.vulnerable:
+                    msg += f"\nFixes: {', '.join(c.vuln_ids)}"
+                sha = self.git.commit(files + fix.files, msg)
+                log.info("   AI fix worked (%s), committed %s", ", ".join(fix.files), sha)
+                return Result(c, "upgraded_ai_fix", fix.explanation, commit=sha)
+            self.git.restore(fix.files)                 # undo every AI edit
+            if fix.last_output:
+                test_out = fix.last_output
+            fix_note = f"; AI fix failed: {fix.explanation}"
+
         log.warning("   tests FAIL, rolling back %s", c.name)
         self.git.restore(files)
         rb_ok, rb_out = m.rollback(c)
-        # Step 5b: prove the rollback worked - the baseline must be green again.
+        # Step 9: prove the rollback worked - the baseline must be green again.
         verified, _ = self.run_tests(m)
         if not (rb_ok and verified):
             raise RollbackError(f"Rollback of {c.name} did not restore a passing state:\n{rb_out[-500:]}")
         log.info("   rollback verified, tests green again")
-        return Result(c, "rolled_back", "tests failed", test_output_tail=test_out[-1500:])
+        return Result(c, "rolled_back", "tests failed" + fix_note, test_output_tail=test_out[-1500:])
 
     def run(self) -> List[Result]:
         if not self.managers:

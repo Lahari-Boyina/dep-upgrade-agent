@@ -21,14 +21,24 @@ def main(argv=None) -> int:
     p.add_argument("--no-branch", action="store_true", help="commit on the current branch")
     p.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
     p.add_argument("--report-dir", default=".dep-agent", help="where to write reports (relative to project)")
+    p.add_argument("--ai-fix", action="store_true",
+                   help="when an upgrade breaks tests, ask Claude for a code fix before rolling back "
+                        "(needs ANTHROPIC_API_KEY)")
+    p.add_argument("--ai-model", default=None, help="Claude model for --ai-fix (default: claude-sonnet-5-5)")
+    p.add_argument("--ai-attempts", type=int, default=2, help="fix attempts per broken upgrade (default 2)")
     p.add_argument("-v", "--verbose", action="store_true")
     a = p.parse_args(argv)
 
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO, format="%(message)s")
     project = Path(a.project).resolve()
+    fixer = None
+    if a.ai_fix and not a.dry_run:
+        from .fixer import AIFixer, DEFAULT_MODEL
+        fixer = AIFixer(project, model=a.ai_model or DEFAULT_MODEL, attempts=a.ai_attempts)
     agent = UpgradeAgent(project, test_cmd=a.test_cmd, max_bump=a.max_bump,
                          only_vulnerable=a.only_vulnerable, dry_run=a.dry_run,
-                         use_branch=not a.no_branch, python=a.python, exclude=a.exclude)
+                         use_branch=not a.no_branch, python=a.python, exclude=a.exclude,
+                         fixer=fixer)
     results = agent.run()
     report = write_reports(results, project / a.report_dir, agent.branch)
     print(f"\nReport: {report}")

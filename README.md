@@ -41,7 +41,30 @@ Results: a branch `deps/upgrade-<timestamp>` with one commit per upgrade, plus
 | 8a. Pass → commit | `deps(pip): bump requests 2.25.0 -> 2.34.2`, with the CVE IDs in the body. | `agent.py: apply()` |
 | 8b. Fail → roll back | `git checkout HEAD -- <manifests>`, then restore the env (pip: back to the exact frozen snapshot, including transitive deps; npm: `npm ci`). | `rollback()` |
 | 9. Verify rollback | Re-runs the tests. If they're not green again, the run **stops** so the next upgrade isn't tested against a broken environment. | `apply()` |
+| 8c. AI fix (optional) | With `--ai-fix`, before rolling back: ask Claude for a guarded code fix, re-test, commit if green. | `fixer.py` |
 | 10. Report | Markdown table + JSON, including the failing test output for every rolled-back package. | `report.py` |
+
+## AI code fixes (`--ai-fix`)
+When an upgrade breaks the tests, the agent can ask Claude to adapt your code before giving up:
+
+1. **Collect context** – the failing test output, the project files named in the traceback,
+   and every file that imports the upgraded package.
+2. **Ask Claude** – it must reply with exact search/replace edits as JSON.
+3. **Guardrails** – edits are only allowed in git-tracked source files. Tests, `requirements.txt`,
+   `package.json`, lock files and `.github/` are read-only, so the AI can't "fix" an upgrade by
+   weakening a test. All edits are validated before anything is written.
+4. **Re-test** – up to `--ai-attempts` rounds (default 2), feeding each new failure back.
+5. **Commit or undo** – on success, the upgrade and the code fix are one commit
+   (`... (with AI code fix)`, explanation in the body, 🤖 in the report). On failure every edited
+   file is restored and the upgrade is rolled back as usual.
+
+```bash
+pip install -e ".[ai]"                 # adds the anthropic SDK
+set ANTHROPIC_API_KEY=sk-ant-...       # Windows (use export on macOS/Linux)
+dep-agent . --ai-fix                   # optional: --ai-model claude-opus-5-5 --ai-attempts 3
+```
+In GitHub Actions, add an `ANTHROPIC_API_KEY` repository secret and the workflow turns `--ai-fix` on automatically.
+Always review AI commits (`git show <sha>`) before merging – passing tests prove only what the tests check.
 
 ## Why each upgrade gets a full environment snapshot
 Upgrading one package can silently upgrade its dependencies (for example, `pytest 9` pulls in a newer `packaging`).
@@ -50,8 +73,8 @@ and fail for the wrong reason. The pip adapter therefore restores the *entire* `
 re-runs the tests to prove the rollback worked.
 
 ## Running it on a schedule
-`.github/workflows/dependency-upgrades.yml` runs the agent weekly and opens a PR with the upgrades that passed,
-using the report as the PR body. Before using it, set the install line to wherever you host this repo.
+`examples/github-workflow.yml` (copy it to `.github/workflows/` in the project to upgrade) runs the agent weekly and opens a PR with the upgrades that passed,
+using the report as the PR body. It installs the agent from `github.com/<your-account>/dep-upgrade-agent`.
 
 ## Adding another ecosystem (Poetry, Cargo, Go…)
 Subclass `managers/base.py:PackageManager` and implement `detect`, `outdated`, `audit`, `upgrade`, `rollback`,

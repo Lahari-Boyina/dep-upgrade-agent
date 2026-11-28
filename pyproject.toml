@@ -1,9 +1,12 @@
 [project]
 name = "dep-upgrade-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "Finds outdated/vulnerable packages, upgrades one by one, runs tests, rolls back failures."
 requires-python = ">=3.9"
 dependencies = ["pip-audit>=2.7", "packaging>=23"]
+
+[project.optional-dependencies]
+ai = ["anthropic>=0.40"]
 
 [project.scripts]
 dep-agent = "dep_agent.cli:main"
