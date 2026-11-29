@@ -1,14 +1,48 @@
 # Dependency Upgrade Agent
 
-Finds outdated or vulnerable packages, upgrades them **one at a time**, runs your tests after each one,
-**commits** the ones that pass and **rolls back** the ones that break. Supports **pip** (`requirements.txt`)
-and **npm** (`package.json`). Every successful upgrade is its own git commit on a new branch.
+[![tests](https://github.com/Lahari-Boyina/dep-upgrade-agent/actions/workflows/tests.yml/badge.svg)](https://github.com/Lahari-Boyina/dep-upgrade-agent/actions/workflows/tests.yml)
+![python](https://img.shields.io/badge/python-3.9%2B-blue)
+![ecosystems](https://img.shields.io/badge/supports-pip%20%7C%20npm-orange)
+[![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-```
-discover ──► plan ──► for each package:  upgrade ──► test ──┬─ pass ──► git commit
- (outdated     (security                                    └─ fail ──► git restore + env restore
-  + audit)      first)                                                    └─► re-test (must be green, else STOP)
-                                                                ──► report (.md + .json)
+**Keeps your dependencies up to date without breaking your build.** It finds outdated and vulnerable
+packages, upgrades them **one at a time**, runs your tests after each one, **commits** what passes and
+**rolls back** what breaks. With `--ai-fix`, it asks Claude to adapt your code when an upgrade breaks it.
+
+![demo](docs/demo.gif)
+
+*A real run: two upgrades pass and are committed (one fixes 4 security advisories); two break the
+tests and are rolled back, with each rollback verified by re-running the tests.*
+
+## Features
+
+- 🔍 **Finds what to upgrade:** outdated packages plus known vulnerabilities (`pip-audit`, `npm audit`); security fixes go first
+- 🧪 **Tests every upgrade on its own,** so one bad package never blocks the others
+- ↩️ **Safe rollback:** restores the manifest *and* the whole environment (including transitive deps), then re-runs the tests to prove it
+- 🤖 **Optional AI fixes:** Claude edits your source (never your tests) to adapt to breaking changes
+- 🌿 **Clean git history:** one commit per upgrade on a separate branch, ready for a pull request
+- ⏰ **Runs weekly in GitHub Actions** and opens a PR ([example](https://github.com/Lahari-Boyina/demo-project/pulls?q=is%3Apr))
+- 🪟 **Works on Windows, macOS and Linux;** handles `==` pins and `>=` ranges in `requirements.txt`, plus `package.json`
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[Find outdated +<br/>vulnerable packages] --> B[Plan<br/>security first]
+    B --> C[Upgrade ONE package]
+    C --> D{Tests pass?}
+    D -- yes --> E[git commit]
+    D -- no --> F{--ai-fix?}
+    F -- yes --> G[Claude edits source code<br/>tests are read-only] --> H{Tests pass?}
+    H -- yes --> E
+    H -- no --> I[Undo AI edits]
+    F -- no --> J
+    I --> J[Roll back manifest + environment]
+    J --> K[Re-run tests<br/>must be green]
+    E --> L{More packages?}
+    K --> L
+    L -- yes --> C
+    L -- no --> M[Report + pull request]
 ```
 
 ## Quick start

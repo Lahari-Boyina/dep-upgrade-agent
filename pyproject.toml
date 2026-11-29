@@ -3,6 +3,8 @@ name = "dep-upgrade-agent"
 version = "0.2.0"
 description = "Finds outdated/vulnerable packages, upgrades one by one, runs tests, rolls back failures."
 requires-python = ">=3.9"
+license = { text = "MIT" }
+readme = "README.md"
 dependencies = ["pip-audit>=2.7", "packaging>=23"]
 
 [project.optional-dependencies]
