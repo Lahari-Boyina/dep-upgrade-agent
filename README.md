@@ -88,7 +88,7 @@ When an upgrade breaks the tests, the agent can ask Claude to adapt your code be
 3. **Guardrails** – edits are only allowed in git-tracked source files. Tests, `requirements.txt`,
    `package.json`, lock files and `.github/` are read-only, so the AI can't "fix" an upgrade by
    weakening a test. All edits are validated before anything is written.
-4. **Re-test** – up to `--ai-attempts` rounds (2 for Claude, 3 for Ollama), feeding each new failure
+4. **Re-test** – up to `--ai-attempts` rounds (2 for Claude, 5 for Ollama), feeding each new failure
    and the current files back. Every attempt is shown as a diff in the report.
 5. **Commit or undo** – on success, the upgrade and the code fix are one commit
    (`... (with AI code fix)`, explanation in the body, 🤖 in the report). On failure every edited

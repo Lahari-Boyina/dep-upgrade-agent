@@ -29,7 +29,7 @@ def main(argv=None) -> int:
     p.add_argument("--ai-model", default=None,
                    help="model for --ai-fix (default: claude-sonnet-5-5, or qwen2.5-coder:7b for ollama)")
     p.add_argument("--ai-attempts", type=int, default=None,
-                   help="fix attempts per broken upgrade (default: 2 for claude, 3 for ollama)")
+                   help="fix attempts per broken upgrade (default: 2 for claude, 5 for ollama)")
     p.add_argument("-v", "--verbose", action="store_true")
     a = p.parse_args(argv)
 
@@ -41,7 +41,7 @@ def main(argv=None) -> int:
     if a.ai_fix and not a.dry_run:
         from .fixer import AIFixer
         fixer = AIFixer(project, model=a.ai_model, provider=a.ai_provider,
-                        attempts=a.ai_attempts or (3 if a.ai_provider == "ollama" else 2))
+                        attempts=a.ai_attempts or (5 if a.ai_provider == "ollama" else 2))
     agent = UpgradeAgent(project, test_cmd=a.test_cmd, max_bump=a.max_bump,
                          only_vulnerable=a.only_vulnerable, dry_run=a.dry_run,
                          use_branch=not a.no_branch, python=a.python, exclude=a.exclude,
