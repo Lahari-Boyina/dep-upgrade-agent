@@ -83,11 +83,13 @@ When an upgrade breaks the tests, the agent can ask Claude to adapt your code be
 
 1. **Collect context** – the failing test output, the project files named in the traceback,
    and every file that imports the upgraded package.
-2. **Ask Claude** – it must reply with exact search/replace edits as JSON.
+2. **Ask the model** – it replies with JSON edits: exact search/replace, or the whole new file
+   (easier for small local models).
 3. **Guardrails** – edits are only allowed in git-tracked source files. Tests, `requirements.txt`,
    `package.json`, lock files and `.github/` are read-only, so the AI can't "fix" an upgrade by
    weakening a test. All edits are validated before anything is written.
-4. **Re-test** – up to `--ai-attempts` rounds (default 2), feeding each new failure back.
+4. **Re-test** – up to `--ai-attempts` rounds (2 for Claude, 3 for Ollama), feeding each new failure
+   and the current files back. Every attempt is shown as a diff in the report.
 5. **Commit or undo** – on success, the upgrade and the code fix are one commit
    (`... (with AI code fix)`, explanation in the body, 🤖 in the report). On failure every edited
    file is restored and the upgrade is rolled back as usual.

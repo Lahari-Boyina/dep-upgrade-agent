@@ -34,3 +34,4 @@ class Result:
     detail: str = ""
     commit: Optional[str] = None
     test_output_tail: str = ""
+    ai_log: List[str] = field(default_factory=list)

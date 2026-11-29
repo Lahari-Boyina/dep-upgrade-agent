@@ -35,6 +35,13 @@ def write_reports(results: List[Result], out_dir: Path, branch: Optional[str]) -
             lines += ["", f"## AI code fix for `{r.candidate.name}`", r.detail,
                       f"Review the change with `git show {r.commit}`."]
     for r in results:
+        if r.ai_log:
+            lines += ["", f"<details><summary>AI attempts for <code>{r.candidate.name}</code> "
+                          f"({len(r.ai_log)})</summary>", ""]
+            for entry in r.ai_log:
+                lines += [entry, ""]
+            lines.append("</details>")
+    for r in results:
         if r.test_output_tail:
             lines += ["", f"## Why `{r.candidate.name}` was not upgraded", "```",
                       r.test_output_tail.strip()[-1200:], "```"]

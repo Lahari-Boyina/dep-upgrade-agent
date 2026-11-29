@@ -126,3 +126,24 @@ def test_ollama_client_round_trip_and_errors():
     with pytest.raises(OllamaError, match="is the Ollama app running"):
         OllamaClient(host=f"127.0.0.1:{srv.server_port}", timeout=2).messages.create(
             model="m", max_tokens=1, system="", messages=[])
+
+
+def test_whole_file_edit_and_attempt_log(tmp_path):
+    repo = make_repo(tmp_path)
+    f = fixer(repo, [
+        {"explanation": "bad quote", "edits": [{"path": "app.py", "old": "nope", "new": "x"}]},
+        {"explanation": "rewrite", "edits": [{"path": "app.py", "content": "import lib\nX = lib.new()"}]}])
+    c = Candidate("lib", "1.0", "2.0", "pip", "major")
+    out = f.try_fix(c, 'File "app.py"', run_tests=lambda: ("lib.new()" in (repo / "app.py").read_text(), ""))
+    assert out.fixed and out.attempts == 2
+    assert (repo / "app.py").read_text() == "import lib\nX = lib.new()\n"      # newline added
+    assert "rejected" in out.log[0] and "+X = lib.new()" in out.log[1]
+
+
+def test_whole_file_edit_still_respects_guardrails(tmp_path):
+    repo = make_repo(tmp_path)
+    f = fixer(repo)
+    with pytest.raises(FixError):
+        f.apply_edits([{"path": "tests/test_app.py", "content": "def test_x(): pass\n"}], set(f._tracked()))
+    with pytest.raises(FixError):
+        f.apply_edits([{"path": "app.py", "content": "   "}], set(f._tracked()))

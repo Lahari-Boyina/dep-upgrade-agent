@@ -38,13 +38,16 @@ Rules:
 - Make the smallest change that makes the existing tests pass with the NEW dependency version.
 - Preserve the behaviour the tests expect. You may NOT edit tests, dependency manifests or lock files.
 - Only edit files marked EDITABLE. Do not create or delete files.
-- Each edit is an exact search/replace: "old" must appear exactly once in the file, copied verbatim
-  (including indentation); "new" replaces it.
+- Each edit is ONE of:
+    a) search/replace: {"path": ..., "old": "<exact text>", "new": "<replacement>"} - "old" must appear
+       exactly once in the CURRENT file, copied verbatim including indentation;
+    b) whole file:     {"path": ..., "content": "<the complete new file>"} - simplest for short files;
+       return the ENTIRE file, not just the changed part.
 - If you cannot fix it safely, return an empty "edits" list.
 
 Reply with ONLY a JSON object, no prose and no code fences:
 {"explanation": "<one or two sentences: what changed in the library and how you adapted>",
- "edits": [{"path": "<relative/path>", "old": "<exact text>", "new": "<replacement>"}]}"""
+ "edits": [ ...edits as above... ]}"""
 
 
 @dataclass
@@ -54,6 +57,7 @@ class FixOutcome:
     explanation: str = ""
     attempts: int = 0
     last_output: str = ""
+    log: List[str] = field(default_factory=list)      # per-attempt explanation + diff, for the report
 
 
 class FixError(ValueError):
@@ -172,27 +176,44 @@ class AIFixer:
             raise FixError("reply JSON has no 'edits' list")
         return data
 
-    def apply_edits(self, edits: List[dict], tset: set) -> List[str]:
-        """Validate ALL edits first, then write. Raises FixError without touching disk."""
+    def apply_edits(self, edits: List[dict], tset: set) -> Dict[str, Tuple[str, str]]:
+        """Validate ALL edits first, then write. Raises FixError without touching disk.
+        Returns {path: (before, after)}."""
         staged: Dict[str, str] = {}
+        original: Dict[str, str] = {}
         for e in edits:
             rel = str(e.get("path", "")).replace("\\", "/")
             while rel.startswith("./"):
                 rel = rel[2:]
             if not self.editable(rel, tset):
                 raise FixError(f"edit to non-editable file refused: {rel}")
+            if rel not in original:
+                original[rel] = (self.project / rel).read_text(encoding="utf-8")
+            text = staged.get(rel, original[rel])
+            if "content" in e:
+                content = e["content"]
+                if not isinstance(content, str) or not content.strip():
+                    raise FixError(f"empty 'content' for {rel}")
+                staged[rel] = content if content.endswith("\n") else content + "\n"
+                continue
             old, new = e.get("old"), e.get("new")
             if not isinstance(old, str) or not isinstance(new, str) or not old:
-                raise FixError(f"malformed edit for {rel}")
-            text = staged.get(rel)
-            if text is None:
-                text = (self.project / rel).read_text(encoding="utf-8")
+                raise FixError(f"malformed edit for {rel}: need old+new, or content")
             if text.count(old) != 1:
                 raise FixError(f"'old' text must match exactly once in {rel} (found {text.count(old)})")
             staged[rel] = text.replace(old, new, 1)
         for rel, text in staged.items():
             (self.project / rel).write_text(text, encoding="utf-8")
-        return list(staged)
+        return {rel: (original[rel], staged[rel]) for rel in staged}
+
+    @staticmethod
+    def _diff(changes: Dict[str, Tuple[str, str]]) -> str:
+        import difflib
+        out = []
+        for rel, (before, after) in changes.items():
+            out.extend(difflib.unified_diff(before.splitlines(), after.splitlines(),
+                                            f"a/{rel}", f"b/{rel}", lineterm=""))
+        return "\n".join(out) or "(no change)"
 
     # -- step 4: loop ----------------------------------------------------------
     def try_fix(self, c: Candidate, test_output: str,
@@ -206,6 +227,7 @@ class AIFixer:
             return FixOutcome(False, explanation="no editable source files involved in the failure")
 
         touched: List[str] = []
+        history: List[str] = []
         messages = [{"role": "user", "content":
                      f"Ecosystem: {c.ecosystem}\nUpgraded package: {c.name} {c.current} -> {c.target}\n\n"
                      f"Failing test output:\n<test_output>\n{test_output[-6000:]}\n</test_output>\n\n"
@@ -220,27 +242,35 @@ class AIFixer:
                 who = "Ollama" if self.provider == "ollama" else "Claude API"
                 log.warning("   %s unavailable, AI fixes turned off for this run: %s",
                             who, self.disabled_reason)
-                return FixOutcome(False, touched, f"AI unavailable: {self.disabled_reason}", attempt, output)
+                return FixOutcome(False, touched, f"AI unavailable: {self.disabled_reason}", attempt, output, history)
             messages.append({"role": "assistant", "content": reply})
             try:
                 data = self.parse(reply)
                 if not data["edits"]:
-                    return FixOutcome(False, touched, data.get("explanation", "model declined"), attempt, output)
-                for f in self.apply_edits(data["edits"], tset):
+                    history.append(f"Attempt {attempt}: model declined - {data.get('explanation', '')}")
+                    return FixOutcome(False, touched, data.get("explanation", "model declined"), attempt, output, history)
+                changes = self.apply_edits(data["edits"], tset)
+                for f in changes:
                     if f not in touched:
                         touched.append(f)
             except (FixError, json.JSONDecodeError) as e:
                 log.warning("   AI reply rejected: %s", e)
-                messages.append({"role": "user", "content": f"Your reply was rejected: {e}. "
-                                 "Reply again with valid JSON following the rules."})
+                history.append(f"Attempt {attempt}: reply rejected - {e}")
+                messages.append({"role": "user", "content":
+                                 f"Your reply was rejected: {e}.\n\nHere are the CURRENT files:\n"
+                                 f"{self._render(touched or files, tset)}\n\n"
+                                 "Reply again with valid JSON. Tip: for a short file, use the whole-file "
+                                 '{"path": ..., "content": ...} form.'})
                 continue
 
             ok, output = run_tests()
+            history.append(f"Attempt {attempt}: {data.get('explanation', '')} -> "
+                           f"tests {'PASS' if ok else 'FAIL'}\n```diff\n{self._diff(changes)}\n```")
             if ok:
-                return FixOutcome(True, touched, data.get("explanation", ""), attempt, output)
+                return FixOutcome(True, touched, data.get("explanation", ""), attempt, output, history)
             log.info("   tests still failing after AI edit")
             messages.append({"role": "user", "content":
                              f"Tests still fail after your edits:\n<test_output>\n{output[-6000:]}\n</test_output>\n\n"
                              f"Current files:\n{self._render(touched or files, tset)}\n\n"
                              "Reply with further edits against the CURRENT file contents."})
-        return FixOutcome(False, touched, "AI could not make the tests pass", self.attempts, output)
+        return FixOutcome(False, touched, "AI could not make the tests pass", self.attempts, output, history)

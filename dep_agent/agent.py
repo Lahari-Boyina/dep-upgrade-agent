@@ -93,7 +93,7 @@ class UpgradeAgent:
             return Result(c, "upgraded", commit=sha)
 
         # Step 8c: before giving up, let the AI try to adapt the code to the new version.
-        fix_note = ""
+        fix_note, ai_log = "", []
         if self.fixer and not self.fixer.disabled_reason:
             log.warning("   tests FAIL, asking AI for a code fix")
             fix = self.fixer.try_fix(c, test_out, lambda: self.run_tests(m))
@@ -104,11 +104,11 @@ class UpgradeAgent:
                     msg += f"\nFixes: {', '.join(c.vuln_ids)}"
                 sha = self.git.commit(files + fix.files, msg)
                 log.info("   AI fix worked (%s), committed %s", ", ".join(fix.files), sha)
-                return Result(c, "upgraded_ai_fix", fix.explanation, commit=sha)
+                return Result(c, "upgraded_ai_fix", fix.explanation, commit=sha, ai_log=fix.log)
             self.git.restore(fix.files)                 # undo every AI edit
             if fix.last_output:
                 test_out = fix.last_output
-            fix_note = f"; AI fix failed: {fix.explanation}"
+            fix_note, ai_log = f"; AI fix failed: {fix.explanation}", fix.log
 
         log.warning("   tests FAIL, rolling back %s", c.name)
         self.git.restore(files)
@@ -118,7 +118,8 @@ class UpgradeAgent:
         if not (rb_ok and verified):
             raise RollbackError(f"Rollback of {c.name} did not restore a passing state:\n{rb_out[-500:]}")
         log.info("   rollback verified, tests green again")
-        return Result(c, "rolled_back", "tests failed" + fix_note, test_output_tail=test_out[-1500:])
+        return Result(c, "rolled_back", "tests failed" + fix_note, test_output_tail=test_out[-1500:],
+                      ai_log=ai_log)
 
     def run(self) -> List[Result]:
         if not self.managers:
