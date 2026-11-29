@@ -30,6 +30,8 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
 
     logging.basicConfig(level=logging.DEBUG if a.verbose else logging.INFO, format="%(message)s")
+    for noisy in ("httpx", "httpcore", "anthropic"):      # hide per-request HTTP log lines
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     project = Path(a.project).resolve()
     fixer = None
     if a.ai_fix and not a.dry_run:

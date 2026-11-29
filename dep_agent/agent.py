@@ -94,7 +94,7 @@ class UpgradeAgent:
 
         # Step 8c: before giving up, let the AI try to adapt the code to the new version.
         fix_note = ""
-        if self.fixer:
+        if self.fixer and not self.fixer.disabled_reason:
             log.warning("   tests FAIL, asking AI for a code fix")
             fix = self.fixer.try_fix(c, test_out, lambda: self.run_tests(m))
             if fix.fixed:

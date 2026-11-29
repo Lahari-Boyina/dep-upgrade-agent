@@ -75,6 +75,7 @@ class AIFixer:
         self.model = model
         self.attempts = attempts
         self.client = client or self._make_client()
+        self.disabled_reason = ""       # set after an API failure: skip AI for the rest of the run
 
     # -- setup ---------------------------------------------------------------
     @staticmethod
@@ -142,6 +143,15 @@ class AIFixer:
         return "\n\n".join(out)
 
     # -- step 2+3: ask, parse, validate ---------------------------------------
+    @staticmethod
+    def _api_error_message(e: Exception) -> str:
+        body = getattr(e, "body", None)
+        if isinstance(body, dict):
+            msg = (body.get("error") or {}).get("message")
+            if msg:
+                return msg
+        return getattr(e, "message", None) or str(e)
+
     def _ask(self, messages: List[dict]) -> str:
         resp = self.client.messages.create(model=self.model, max_tokens=4000,
                                            system=SYSTEM_PROMPT, messages=messages)
@@ -182,6 +192,8 @@ class AIFixer:
     # -- step 4: loop ----------------------------------------------------------
     def try_fix(self, c: Candidate, test_output: str,
                 run_tests: Callable[[], Tuple[bool, str]]) -> FixOutcome:
+        if self.disabled_reason:
+            return FixOutcome(False, explanation=f"AI skipped ({self.disabled_reason})")
         tracked = self._tracked()
         tset = set(tracked)
         files = self.collect(c, test_output, tracked)
@@ -196,7 +208,13 @@ class AIFixer:
         output = test_output
         for attempt in range(1, self.attempts + 1):
             log.info("   AI fix attempt %d/%d (%s)...", attempt, self.attempts, self.model)
-            reply = self._ask(messages)
+            try:
+                reply = self._ask(messages)
+            except Exception as e:      # network, auth, billing, rate limit, ...
+                self.disabled_reason = self._api_error_message(e)
+                log.warning("   Claude API unavailable, AI fixes turned off for this run: %s",
+                            self.disabled_reason)
+                return FixOutcome(False, touched, f"AI unavailable: {self.disabled_reason}", attempt, output)
             messages.append({"role": "assistant", "content": reply})
             try:
                 data = self.parse(reply)

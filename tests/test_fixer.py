@@ -76,3 +76,22 @@ def test_try_fix_success_and_files_collected(tmp_path):
     out = f.try_fix(c, 'File "app.py", line 2\nAttributeError: old',
                     run_tests=lambda: ((repo / "app.py").read_text().count("new") == 1, ""))
     assert out.fixed and out.files == ["app.py"] and out.attempts == 1
+
+
+def test_api_error_turns_ai_off_instead_of_crashing(tmp_path):
+    repo = make_repo(tmp_path)
+
+    class BillingError(Exception):
+        body = {"type": "error", "error": {"type": "invalid_request_error",
+                                           "message": "Your credit balance is too low"}}
+
+    calls = []
+    def create(**kw):
+        calls.append(1)
+        raise BillingError("400")
+    f = AIFixer(repo, client=SimpleNamespace(messages=SimpleNamespace(create=create)))
+    c = Candidate("lib", "1.0", "2.0", "pip", "major")
+    out = f.try_fix(c, 'File "app.py", line 2', run_tests=lambda: (False, ""))
+    assert not out.fixed and "credit balance" in out.explanation
+    out2 = f.try_fix(c, 'File "app.py", line 2', run_tests=lambda: (False, ""))
+    assert "skipped" in out2.explanation and len(calls) == 1      # no second API call
