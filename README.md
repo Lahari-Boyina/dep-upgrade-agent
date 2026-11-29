@@ -33,7 +33,7 @@ Results: a branch `deps/upgrade-<timestamp>` with one commit per upgrade, plus
 | 1. Detect | Looks for `requirements.txt` (pip) and/or `package.json` (npm). Uses `.venv/bin/python` if present. | `managers/__init__.py` |
 | 1b. Sync env | If the installed packages don't match the manifest (common after `git checkout`), warn, then reinstall from the manifest before doing anything else. | `drift()`, `sync()` |
 | 2. Find outdated | pip: each `==` pin in requirements.txt vs. the newest version on PyPI (`pip index versions`), never the installed env / npm: `npm outdated --json` | `pip_manager.py`, `npm_manager.py` |
-| 3. Find vulnerable | `pip-audit -r requirements.txt -f json` / `npm audit --json`. Target = lowest version that fixes *all* listed vulns. | same |
+| 3. Find vulnerable | pip: `pip-audit --no-deps` on the exact versions in use (pins, or installed versions for `>=` lines) / `npm audit --json`. Target = lowest version that fixes *all* listed vulns. | same |
 | 4. Plan | Merge both lists. Sort: vulnerable first, then patch → minor → major. Apply `--max-bump` / `--exclude`. | `agent.py: discover()` |
 | 5. Safety checks | Must be a git repo with a clean tree, and the **baseline tests must pass** before anything changes. Creates a work branch. | `git_ops.py`, `agent.py: run()` |
 | 6. Upgrade one | pip: snapshot `pip freeze`, install `name==target`, rewrite the pin. npm: `npm install name@target --save-exact`. | `upgrade()` |
@@ -81,7 +81,7 @@ Subclass `managers/base.py:PackageManager` and implement `detect`, `outdated`, `
 `manifest_files`, `default_test_command`. Then add it to `ALL_MANAGERS`.
 
 ## Limitations
-- pip: only manages direct deps pinned with `==` in `requirements.txt` (no Poetry/pip-tools lockfiles yet).
+- pip: manages direct deps in `requirements.txt` written as `name==X` (pin is rewritten) or `name>=X` (minimum is raised to the tested version; upper bounds like `<3` are respected). Bare names, `~=`, URLs and Poetry/pip-tools lockfiles are left alone.
 - npm: pins upgraded packages to exact versions (`--save-exact`); security fixes only for direct deps.
 - Tests are your safety net: an upgrade with no test coverage will "pass."
 

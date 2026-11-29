@@ -14,6 +14,7 @@ ICON = {"upgraded": "✅", "upgraded_ai_fix": "🤖", "rolled_back": "↩️", "
 
 def write_reports(results: List[Result], out_dir: Path, branch: Optional[str]) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / ".gitignore").write_text("*\n", encoding="utf-8")   # keep reports out of git status
     (out_dir / "upgrade-report.json").write_text(
         json.dumps({"branch": branch, "results": [asdict(r) for r in results]}, indent=2),
         encoding="utf-8")

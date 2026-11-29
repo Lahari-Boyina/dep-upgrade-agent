@@ -1,22 +1,64 @@
-"""pip adapter: requirements.txt + pip list --outdated + pip-audit."""
+"""pip adapter: requirements.txt + pip index + pip-audit.
+
+Supported requirement styles
+  name==1.2.3          exact pin     -> "current" is the pin;      upgrade rewrites the pin
+  name>=1.2[,<3]       minimum       -> "current" is what's installed in the project env;
+                                        upgrade raises the minimum (upper bounds are respected)
+Anything else (bare names, ~=, URLs, -r/-e lines) is left alone.
+"""
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sys
+import tempfile
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
+
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.version import InvalidVersion, Version
 
 from ..models import Candidate
 from ..shell import run
-from ..versions import bump_type, is_newer
+from ..versions import bump_type
 from .base import PackageManager
 
-PIN_RE = re.compile(r"^\s*([A-Za-z0-9_.\-\[\]]+)\s*==\s*([^\s;#]+)(.*)$")
+log = logging.getLogger("dep_agent")
 
 
 def norm(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
+
+
+@dataclass
+class ReqLine:
+    name: str              # normalised
+    kind: str              # "pin" | "min"
+    version: str           # the == or >= version written in the file
+    upper: SpecifierSet    # remaining constraints (e.g. <3, !=2.1) that targets must satisfy
+    full: SpecifierSet     # the whole specifier, for drift checks
+
+
+def parse_line(line: str) -> Optional[ReqLine]:
+    text = re.split(r"\s+#", line, maxsplit=1)[0].strip()
+    if not text or text.startswith(("#", "-")) or "://" in text or " @ " in text:
+        return None
+    try:
+        req = Requirement(text)
+    except InvalidRequirement:
+        return None
+    specs = list(req.specifier)
+    ops = [s.operator for s in specs]
+    if ops == ["=="] and "*" not in specs[0].version:
+        return ReqLine(norm(req.name), "pin", specs[0].version, SpecifierSet(), req.specifier)
+    if ops.count(">=") == 1 and not set(ops) & {"==", "~=", "==="}:
+        low = next(s for s in specs if s.operator == ">=")
+        rest = SpecifierSet(",".join(str(s) for s in specs if s is not low))
+        return ReqLine(norm(req.name), "min", low.version, rest, req.specifier)
+    return None
 
 
 class PipManager(PackageManager):
@@ -43,76 +85,16 @@ class PipManager(PackageManager):
     def _pip(self, *args: str, timeout: int = 600):
         return run([self.python, "-m", "pip", *args], cwd=self.project, timeout=timeout)
 
-    def _pins(self) -> Dict[str, str]:
-        pins = {}
-        for line in (self.project / self.req_file).read_text(encoding="utf-8").splitlines():
-            m = PIN_RE.match(line)
-            if m:
-                pins[norm(m.group(1).split("[")[0])] = m.group(2)
-        return pins
+    def _lines(self) -> List[str]:
+        return (self.project / self.req_file).read_text(encoding="utf-8").splitlines()
 
-    # -- discovery -----------------------------------------------------------
-    def _latest(self, name: str):
-        """Newest version on the package index (independent of what is installed)."""
-        r = self._pip("index", "versions", name, "--disable-pip-version-check", timeout=120)
-        m = re.match(r"^\S+ \(([^)]+)\)", r.stdout.strip())
-        return m.group(1) if m else None
-
-    def outdated(self) -> Dict[str, Candidate]:
-        # Compare the PINS in requirements.txt with the index - never the installed env,
-        # which can be stale after a git checkout.
+    def _reqs(self) -> Dict[str, ReqLine]:
         out = {}
-        for key, cur in self._pins().items():
-            new = self._latest(key)
-            if new and is_newer(cur, new):
-                out[key] = Candidate(key, cur, new, "pip", bump_type(cur, new))
+        for line in self._lines():
+            r = parse_line(line)
+            if r:
+                out[r.name] = r
         return out
-
-    def drift(self) -> Dict[str, tuple]:
-        """name -> (pinned, installed) for every pin the environment does not match."""
-        installed = self._freeze()
-        return {n: (v, installed.get(n)) for n, v in self._pins().items() if installed.get(n) != v}
-
-    def sync(self):
-        """Make the environment match requirements.txt exactly."""
-        r = self._pip("install", "-r", self.req_file, "--disable-pip-version-check")
-        return r.ok and not self.drift(), r.output
-
-    def audit(self) -> Dict[str, Candidate]:
-        pins = self._pins()
-        r = run([sys.executable, "-m", "pip_audit", "-r", self.req_file, "-f", "json",
-                 "--progress-spinner", "off"], cwd=self.project, timeout=900)
-        try:
-            data = json.loads(r.stdout)
-        except json.JSONDecodeError:
-            return {}
-        deps = data["dependencies"] if isinstance(data, dict) else data
-        out = {}
-        for dep in deps:
-            key = norm(dep.get("name", ""))
-            vulns = dep.get("vulns") or []
-            if not vulns or key not in pins:
-                continue
-            fixes = [f for v in vulns for f in v.get("fix_versions", [])]
-            if not fixes:
-                continue
-            from packaging.version import Version
-            target = str(max(Version(f) for f in fixes))   # covers every listed vuln
-            cur = pins[key]
-            out[key] = Candidate(key, cur, target, "pip", bump_type(cur, target),
-                                 vulnerable=True, vuln_ids=sorted({v["id"] for v in vulns}))
-        return out
-
-    # -- actions -------------------------------------------------------------
-    def _rewrite_pin(self, name: str, version: str) -> None:
-        path = self.project / self.req_file
-        lines = []
-        for line in path.read_text(encoding="utf-8").splitlines():
-            m = PIN_RE.match(line)
-            if m and norm(m.group(1).split("[")[0]) == name:
-                line = f"{m.group(1)}=={version}{m.group(3)}"
-            lines.append(line)
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def _freeze(self) -> Dict[str, str]:
         r = self._pip("freeze", "--all", "--disable-pip-version-check")
@@ -123,12 +105,111 @@ class PipManager(PackageManager):
                 snap[norm(n)] = v.strip()
         return snap
 
+    def _current(self) -> Dict[str, str]:
+        """name -> version in use: the pin for == lines, the installed version for >= lines."""
+        installed = self._freeze()
+        cur = {}
+        for name, r in self._reqs().items():
+            v = r.version if r.kind == "pin" else installed.get(name)
+            if v:
+                cur[name] = v
+        return cur
+
+    # -- discovery -----------------------------------------------------------
+    def _available(self, name: str) -> List[Version]:
+        r = self._pip("index", "versions", name, "--disable-pip-version-check", timeout=120)
+        m = re.search(r"Available versions:\s*(.+)", r.stdout)
+        vs = []
+        for raw in (m.group(1).split(",") if m else []):
+            try:
+                vs.append(Version(raw.strip()))
+            except InvalidVersion:
+                pass
+        return vs
+
+    def _best_target(self, r: ReqLine, cur: str, minimum: Optional[Version] = None) -> Optional[str]:
+        allowed = [v for v in self._available(r.name)
+                   if not v.is_prerelease and v > Version(cur) and v in r.upper
+                   and (minimum is None or v >= minimum)]
+        return str(max(allowed)) if allowed else None
+
+    def outdated(self) -> Dict[str, Candidate]:
+        reqs, cur = self._reqs(), self._current()
+        out = {}
+        for name, r in reqs.items():
+            if name not in cur:
+                continue
+            target = self._best_target(r, cur[name])
+            if target:
+                out[name] = Candidate(name, cur[name], target, "pip", bump_type(cur[name], target))
+        return out
+
+    def audit(self) -> Dict[str, Candidate]:
+        reqs, cur = self._reqs(), self._current()
+        if not cur:
+            return {}
+        # Audit exactly the versions in use - fast, and no throwaway venv needed.
+        with tempfile.TemporaryDirectory() as tmp:
+            frozen = Path(tmp) / "in-use.txt"
+            frozen.write_text("".join(f"{n}=={v}\n" for n, v in cur.items()), encoding="utf-8")
+            res = run([sys.executable, "-m", "pip_audit", "-r", str(frozen), "--no-deps",
+                       "--disable-pip", "-f", "json", "--progress-spinner", "off"],
+                      cwd=self.project, timeout=900)
+        try:
+            data = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            log.warning("[pip] security audit failed: %s", res.output[-300:])
+            return {}
+        out = {}
+        for dep in (data["dependencies"] if isinstance(data, dict) else data):
+            name = norm(dep.get("name", ""))
+            vulns = dep.get("vulns") or []
+            fixes = [Version(f) for v in vulns for f in v.get("fix_versions", [])]
+            if not vulns or name not in reqs or not fixes:
+                continue
+            minimum = max(fixes)                                  # covers every listed vuln
+            target = self._best_target(reqs[name], cur[name], minimum)
+            if not target:
+                log.warning("[pip] %s: security fix %s is outside the allowed range %s - skipped",
+                            name, minimum, reqs[name].upper or "(none)")
+                continue
+            out[name] = Candidate(name, cur[name], str(minimum), "pip", bump_type(cur[name], str(minimum)),
+                                  vulnerable=True, vuln_ids=sorted({v["id"] for v in vulns}))
+        return out
+
+    def drift(self) -> Dict[str, tuple]:
+        """name -> (wanted, installed) where the env does not satisfy requirements.txt."""
+        installed = self._freeze()
+        out = {}
+        for name, r in self._reqs().items():
+            have = installed.get(name)
+            ok = have is not None and (have == r.version if r.kind == "pin"
+                                       else r.full.contains(have, prereleases=True))
+            if not ok:
+                out[name] = (str(r.full), have)
+        return out
+
+    def sync(self):
+        r = self._pip("install", "-r", self.req_file, "--disable-pip-version-check")
+        return r.ok and not self.drift(), r.output
+
+    # -- actions -------------------------------------------------------------
+    def _rewrite(self, name: str, version: str) -> None:
+        path = self.project / self.req_file
+        lines = self._lines()
+        for i, line in enumerate(lines):
+            r = parse_line(line)
+            if r and r.name == name:
+                op = "==" if r.kind == "pin" else ">="
+                lines[i] = re.sub(rf"{op}\s*{re.escape(r.version)}", f"{op}{version}", line, count=1)
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
     def upgrade(self, c: Candidate):
         # Snapshot the FULL environment: an upgrade can also bump transitive deps.
         self._snapshot = self._freeze()
         r = self._pip("install", f"{c.name}=={c.target}", "--disable-pip-version-check")
         if r.ok:
-            self._rewrite_pin(c.name, c.target)
+            self._rewrite(c.name, c.target)
         return r.ok, r.output
 
     def rollback(self, c: Candidate):
