@@ -37,6 +37,9 @@ SYSTEM_PROMPT = """You fix application code after a dependency upgrade broke its
 Rules:
 - Make the smallest change that makes the existing tests pass with the NEW dependency version.
 - Preserve the behaviour the tests expect. You may NOT edit tests, dependency manifests or lock files.
+- Never hard-code return values or delete logic just to silence an error: adapt the code to the NEW
+  library API. When a <new_api> section is given, it lists what the installed new version really
+  provides - use only names that appear there.
 - Only edit files marked EDITABLE. Do not create or delete files.
 - Each edit is ONE of:
     a) search/replace: {"path": ..., "old": "<exact text>", "new": "<replacement>"} - "old" must appear
@@ -45,9 +48,39 @@ Rules:
        return the ENTIRE file, not just the changed part.
 - If you cannot fix it safely, return an empty "edits" list.
 
+{whole_file_rule}
 Reply with ONLY a JSON object, no prose and no code fences:
 {"explanation": "<one or two sentences: what changed in the library and how you adapted>",
  "edits": [ ...edits as above... ]}"""
+
+WHOLE_FILE_RULE = ("- IMPORTANT: always use the whole-file form {\"path\": ..., \"content\": ...} and return the "
+                   "COMPLETE corrected file based on its CURRENT contents.\n")
+
+API_HINT_SCRIPT = r"""
+import importlib, inspect, json, sys
+out = {}
+for mod in json.loads(sys.argv[1]):
+    try:
+        m = importlib.import_module(mod)
+    except Exception as e:
+        out[mod] = f"(cannot import: {e})"; continue
+    names = getattr(m, "__all__", None) or [n for n in dir(m) if not n.startswith("_")]
+    rows = []
+    for n in sorted(names)[:60]:
+        obj = getattr(m, n, None)
+        if inspect.ismodule(obj):
+            continue
+        try:
+            sig = str(inspect.signature(obj)) if callable(obj) else ""
+        except (TypeError, ValueError):
+            sig = "(...)"
+        kind = "class" if inspect.isclass(obj) else "def" if callable(obj) else "value"
+        doc = (inspect.getdoc(obj) or "").strip().splitlines()
+        rows.append(f"{kind} {n}{sig}" + (f"  - {doc[0][:120]}" if doc and kind != "value" else ""))
+    out[mod] = "\n".join(rows)
+print(json.dumps(out))
+"""
+IMPORT_RE = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))", re.M)
 
 
 @dataclass
@@ -151,6 +184,44 @@ class AIFixer:
             out.append(f'<file path="{rel}" access="{tag}">\n{text}\n</file>')
         return "\n\n".join(out)
 
+    def api_hints(self, c: Candidate, files: List[str], changed: Dict[str, Tuple[str, str]] = None) -> str:
+        """List what the NEW versions really export, for the modules our code imports from the
+        upgraded package or from any package the upgrade changed along with it."""
+        if c.ecosystem != "pip":
+            return ""
+        from .managers.pip_manager import PipManager
+        dists = {c.name.lower()} | {n.lower() for n in (changed or {})}
+        roots = {d.replace("-", "_") for d in dists}
+        r = run([PipManager(self.project).python, "-c",
+                 "import importlib.metadata as m, json, sys;"
+                 "print(json.dumps(m.packages_distributions()))"], cwd=self.project, timeout=60)
+        try:
+            for mod, ds in json.loads(r.stdout).items():
+                if any(d.lower().replace("_", "-") in dists for d in ds):
+                    roots.add(mod.lower())
+        except json.JSONDecodeError:
+            pass
+        modules = []
+        for rel in files:
+            try:
+                text = (self.project / rel).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            for a, b in IMPORT_RE.findall(text):
+                mod = a or b
+                if mod.split(".")[0].lower() in roots and mod not in modules:
+                    modules.append(mod)
+        if not modules:
+            return ""
+        r = run([PipManager(self.project).python, "-c", API_HINT_SCRIPT, json.dumps(modules[:5])],
+                cwd=self.project, timeout=60)
+        try:
+            data = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            return ""
+        body = "\n\n".join(f"## {mod}\n{rows}" for mod, rows in data.items())
+        return f"<new_api>\n{body[:6000]}\n</new_api>\n\n"
+
     # -- step 2+3: ask, parse, validate ---------------------------------------
     @staticmethod
     def _api_error_message(e: Exception) -> str:
@@ -162,8 +233,10 @@ class AIFixer:
         return getattr(e, "message", None) or str(e)
 
     def _ask(self, messages: List[dict]) -> str:
+        rule = WHOLE_FILE_RULE if self.provider == "ollama" else ""
         resp = self.client.messages.create(model=self.model, max_tokens=4000,
-                                           system=SYSTEM_PROMPT, messages=messages)
+                                           system=SYSTEM_PROMPT.replace("{whole_file_rule}\n", rule),
+                                           messages=messages)
         return "".join(getattr(b, "text", "") for b in resp.content)
 
     @staticmethod
@@ -199,12 +272,37 @@ class AIFixer:
             old, new = e.get("old"), e.get("new")
             if not isinstance(old, str) or not isinstance(new, str) or not old:
                 raise FixError(f"malformed edit for {rel}: need old+new, or content")
-            if text.count(old) != 1:
-                raise FixError(f"'old' text must match exactly once in {rel} (found {text.count(old)})")
-            staged[rel] = text.replace(old, new, 1)
+            if text.count(old) == 1:
+                staged[rel] = text.replace(old, new, 1)
+                continue
+            fuzzy = self._fuzzy_replace(text, old, new) if text.count(old) == 0 else None
+            if fuzzy is None:
+                raise FixError(f"'old' text must match exactly once in {rel} (found {text.count(old)}); "
+                               "copy it from the CURRENT file or use the whole-file form")
+            staged[rel] = fuzzy
         for rel, text in staged.items():
             (self.project / rel).write_text(text, encoding="utf-8")
         return {rel: (original[rel], staged[rel]) for rel in staged}
+
+    @staticmethod
+    def _norm_line(line: str) -> str:
+        return re.sub(r"\s+", " ", re.sub(r"\s+#.*$", "", line)).strip()
+
+    @classmethod
+    def _fuzzy_replace(cls, text: str, old: str, new: str) -> Optional[str]:
+        """Match `old` line-by-line ignoring indentation, spacing and trailing comments.
+        Returns the new text if there is exactly one match, else None."""
+        want = [cls._norm_line(l) for l in old.strip("\n").splitlines()]
+        if not any(want):
+            return None
+        lines = text.splitlines(keepends=True)
+        have = [cls._norm_line(l) for l in lines]
+        hits = [i for i in range(len(lines) - len(want) + 1) if have[i:i + len(want)] == want]
+        if len(hits) != 1:
+            return None
+        i = hits[0]
+        repl = new if new.endswith("\n") or not lines[i + len(want) - 1].endswith("\n") else new + "\n"
+        return "".join(lines[:i]) + repl + "".join(lines[i + len(want):])
 
     @staticmethod
     def _diff(changes: Dict[str, Tuple[str, str]]) -> str:
@@ -217,7 +315,8 @@ class AIFixer:
 
     # -- step 4: loop ----------------------------------------------------------
     def try_fix(self, c: Candidate, test_output: str,
-                run_tests: Callable[[], Tuple[bool, str]]) -> FixOutcome:
+                run_tests: Callable[[], Tuple[bool, str]],
+                changed: Dict[str, Tuple[str, str]] = None) -> FixOutcome:
         if self.disabled_reason:
             return FixOutcome(False, explanation=f"AI skipped ({self.disabled_reason})")
         tracked = self._tracked()
@@ -226,11 +325,16 @@ class AIFixer:
         if not any(self.editable(f, tset) for f in files):
             return FixOutcome(False, explanation="no editable source files involved in the failure")
 
+        changed = {n: v for n, v in (changed or {}).items() if n != c.name}
+        also = ("Also changed by this upgrade (pulled in as dependencies): "
+                + ", ".join(f"{n} {a} -> {b}" for n, (a, b) in sorted(changed.items())) + "\n"
+                if changed else "")
         touched: List[str] = []
         history: List[str] = []
         messages = [{"role": "user", "content":
-                     f"Ecosystem: {c.ecosystem}\nUpgraded package: {c.name} {c.current} -> {c.target}\n\n"
+                     f"Ecosystem: {c.ecosystem}\nUpgraded package: {c.name} {c.current} -> {c.target}\n{also}\n"
                      f"Failing test output:\n<test_output>\n{test_output[-6000:]}\n</test_output>\n\n"
+                     f"{self.api_hints(c, files, changed)}"
                      f"Project files:\n{self._render(files, tset)}"}]
         output = test_output
         for attempt in range(1, self.attempts + 1):

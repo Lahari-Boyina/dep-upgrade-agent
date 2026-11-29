@@ -212,6 +212,10 @@ class PipManager(PackageManager):
             self._rewrite(c.name, c.target)
         return r.ok, r.output
 
+    def changed_packages(self) -> Dict[str, tuple]:
+        before, after = getattr(self, "_snapshot", None) or {}, self._freeze()
+        return {n: (before.get(n, "-"), v) for n, v in after.items() if before.get(n) != v}
+
     def rollback(self, c: Candidate):
         before = getattr(self, "_snapshot", None) or {c.name: c.current}
         after = self._freeze()

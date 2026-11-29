@@ -147,3 +147,27 @@ def test_whole_file_edit_still_respects_guardrails(tmp_path):
         f.apply_edits([{"path": "tests/test_app.py", "content": "def test_x(): pass\n"}], set(f._tracked()))
     with pytest.raises(FixError):
         f.apply_edits([{"path": "app.py", "content": "   "}], set(f._tracked()))
+
+
+def test_fuzzy_match_ignores_comments_and_spacing(tmp_path):
+    repo = make_repo(tmp_path)
+    (repo / "app.py").write_text("import lib  # the lib\nX =  lib.old()\n")
+    f = fixer(repo)
+    changes = f.apply_edits([{"path": "app.py", "old": "import lib\nX = lib.old()",
+                              "new": "import lib\nX = lib.new()"}], set(f._tracked()))
+    assert (repo / "app.py").read_text() == "import lib\nX = lib.new()\n"
+    assert "app.py" in changes
+
+
+def test_ollama_prompt_requires_whole_file_and_includes_api(tmp_path):
+    repo = make_repo(tmp_path)
+    seen = {}
+    def create(**kw):
+        seen.update(kw)
+        return SimpleNamespace(content=[SimpleNamespace(text='{"edits": []}')])
+    f = AIFixer(repo, client=SimpleNamespace(messages=SimpleNamespace(create=create)), provider="ollama")
+    f.api_hints = lambda c, files, changed=None: "<new_api>\nclass Version\n</new_api>\n\n"
+    f.try_fix(Candidate("lib", "1.0", "2.0", "pip", "major"), 'File "app.py"', run_tests=lambda: (False, ""))
+    assert "always use the whole-file form" in seen["system"]
+    assert "{whole_file_rule}" not in seen["system"]
+    assert "<new_api>" in seen["messages"][0]["content"]

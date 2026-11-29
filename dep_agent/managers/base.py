@@ -42,6 +42,10 @@ class PackageManager(ABC):
     def sync(self) -> tuple:
         """Reinstall so the environment matches the manifest. Returns (ok, output)."""
 
+    def changed_packages(self) -> Dict[str, tuple]:
+        """name -> (before, after) for everything the last upgrade() changed. Optional."""
+        return {}
+
     @abstractmethod
     def manifest_files(self) -> List[str]:
         """Files (relative to project) that an upgrade may modify."""

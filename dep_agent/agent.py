@@ -96,7 +96,7 @@ class UpgradeAgent:
         fix_note, ai_log = "", []
         if self.fixer and not self.fixer.disabled_reason:
             log.warning("   tests FAIL, asking AI for a code fix")
-            fix = self.fixer.try_fix(c, test_out, lambda: self.run_tests(m))
+            fix = self.fixer.try_fix(c, test_out, lambda: self.run_tests(m), m.changed_packages())
             if fix.fixed:
                 msg = (f"deps({c.ecosystem}): bump {c.name} {c.current} -> {c.target} (with AI code fix)"
                        f"\n\n{fix.explanation}\n\nFiles changed: {', '.join(fix.files)}")
