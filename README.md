@@ -19,7 +19,7 @@ tests and are rolled back, with each rollback verified by re-running the tests.*
 - 🔍 **Finds what to upgrade:** outdated packages plus known vulnerabilities (`pip-audit`, `npm audit`); security fixes go first
 - 🧪 **Tests every upgrade on its own,** so one bad package never blocks the others
 - ↩️ **Safe rollback:** restores the manifest *and* the whole environment (including transitive deps), then re-runs the tests to prove it
-- 🤖 **Optional AI fixes:** Claude edits your source (never your tests) to adapt to breaking changes
+- 🤖 **Optional AI fixes:** Claude, or a free local model via Ollama, edits your source (never your tests) to adapt to breaking changes
 - 🌿 **Clean git history:** one commit per upgrade on a separate branch, ready for a pull request
 - ⏰ **Runs weekly in GitHub Actions** and opens a PR ([example](https://github.com/Lahari-Boyina/demo-project/pulls?q=is%3Apr))
 - 🪟 **Works on Windows, macOS and Linux;** handles `==` pins and `>=` ranges in `requirements.txt`, plus `package.json`
@@ -97,6 +97,15 @@ pip install -e ".[ai]"                 # adds the anthropic SDK
 set ANTHROPIC_API_KEY=sk-ant-...       # Windows (use export on macOS/Linux)
 dep-agent . --ai-fix                   # optional: --ai-model claude-opus-5-5 --ai-attempts 3
 ```
+**Free, local alternative: Ollama.** No API key and no cost; the model runs on your own computer.
+Install Ollama from [ollama.com](https://ollama.com), then:
+```bash
+ollama pull qwen2.5-coder:7b           # ~5 GB download; use qwen2.5-coder:3b on 8 GB RAM machines
+dep-agent . --ai-fix --ai-provider ollama          # add --ai-model qwen2.5-coder:3b for the small one
+```
+Local models are slower and less reliable than Claude, but the same guardrails apply: tests stay
+read-only, and every failed attempt is undone.
+
 In GitHub Actions, add an `ANTHROPIC_API_KEY` repository secret and the workflow turns `--ai-fix` on automatically.
 Always review AI commits (`git show <sha>`) before merging – passing tests prove only what the tests check.
 

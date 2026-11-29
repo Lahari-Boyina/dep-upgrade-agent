@@ -70,9 +70,14 @@ def is_test_path(rel: str) -> bool:
 
 
 class AIFixer:
-    def __init__(self, project: Path, model: str = DEFAULT_MODEL, attempts: int = 2, client=None):
+    def __init__(self, project: Path, model: str = None, attempts: int = 2, client=None,
+                 provider: str = "claude"):
         self.project = project
-        self.model = model
+        self.provider = provider
+        if client is None and provider == "ollama":
+            from .ollama_client import DEFAULT_OLLAMA_MODEL, OllamaClient
+            client, model = OllamaClient(), model or DEFAULT_OLLAMA_MODEL
+        self.model = model or DEFAULT_MODEL
         self.attempts = attempts
         self.client = client or self._make_client()
         self.disabled_reason = ""       # set after an API failure: skip AI for the rest of the run
@@ -212,8 +217,9 @@ class AIFixer:
                 reply = self._ask(messages)
             except Exception as e:      # network, auth, billing, rate limit, ...
                 self.disabled_reason = self._api_error_message(e)
-                log.warning("   Claude API unavailable, AI fixes turned off for this run: %s",
-                            self.disabled_reason)
+                who = "Ollama" if self.provider == "ollama" else "Claude API"
+                log.warning("   %s unavailable, AI fixes turned off for this run: %s",
+                            who, self.disabled_reason)
                 return FixOutcome(False, touched, f"AI unavailable: {self.disabled_reason}", attempt, output)
             messages.append({"role": "assistant", "content": reply})
             try:

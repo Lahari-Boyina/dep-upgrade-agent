@@ -23,8 +23,11 @@ def main(argv=None) -> int:
     p.add_argument("--report-dir", default=".dep-agent", help="where to write reports (relative to project)")
     p.add_argument("--ai-fix", action="store_true",
                    help="when an upgrade breaks tests, ask Claude for a code fix before rolling back "
-                        "(needs ANTHROPIC_API_KEY)")
-    p.add_argument("--ai-model", default=None, help="Claude model for --ai-fix (default: claude-sonnet-5-5)")
+                        "(Claude needs ANTHROPIC_API_KEY; Ollama is free and local)")
+    p.add_argument("--ai-provider", choices=["claude", "ollama"], default="claude",
+                   help="who writes the fix: claude (API) or ollama (local, free). Default: claude")
+    p.add_argument("--ai-model", default=None,
+                   help="model for --ai-fix (default: claude-sonnet-5-5, or qwen2.5-coder:7b for ollama)")
     p.add_argument("--ai-attempts", type=int, default=2, help="fix attempts per broken upgrade (default 2)")
     p.add_argument("-v", "--verbose", action="store_true")
     a = p.parse_args(argv)
@@ -35,8 +38,8 @@ def main(argv=None) -> int:
     project = Path(a.project).resolve()
     fixer = None
     if a.ai_fix and not a.dry_run:
-        from .fixer import AIFixer, DEFAULT_MODEL
-        fixer = AIFixer(project, model=a.ai_model or DEFAULT_MODEL, attempts=a.ai_attempts)
+        from .fixer import AIFixer
+        fixer = AIFixer(project, model=a.ai_model, attempts=a.ai_attempts, provider=a.ai_provider)
     agent = UpgradeAgent(project, test_cmd=a.test_cmd, max_bump=a.max_bump,
                          only_vulnerable=a.only_vulnerable, dry_run=a.dry_run,
                          use_branch=not a.no_branch, python=a.python, exclude=a.exclude,

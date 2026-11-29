@@ -95,3 +95,34 @@ def test_api_error_turns_ai_off_instead_of_crashing(tmp_path):
     assert not out.fixed and "credit balance" in out.explanation
     out2 = f.try_fix(c, 'File "app.py", line 2', run_tests=lambda: (False, ""))
     assert "skipped" in out2.explanation and len(calls) == 1      # no second API call
+
+
+def test_ollama_client_round_trip_and_errors():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from dep_agent.ollama_client import OllamaClient, OllamaError
+    seen = {}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.update(body)
+            if body["model"] == "missing":
+                self.send_response(404); self.end_headers()
+                self.wfile.write(b'{"error": "model \'missing\' not found"}'); return
+            self.send_response(200); self.end_headers()
+            self.wfile.write(json.dumps({"message": {"content": '{"edits": []}'}}).encode())
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    c = OllamaClient(host=f"127.0.0.1:{srv.server_port}")
+    r = c.messages.create(model="m", max_tokens=100, system="SYS", messages=[{"role": "user", "content": "hi"}])
+    assert r.content[0].text == '{"edits": []}'
+    assert seen["format"] == "json" and seen["messages"][0] == {"role": "system", "content": "SYS"}
+    with pytest.raises(OllamaError, match="ollama pull missing"):
+        c.messages.create(model="missing", max_tokens=1, system="", messages=[])
+    srv.shutdown()
+    with pytest.raises(OllamaError, match="is the Ollama app running"):
+        OllamaClient(host=f"127.0.0.1:{srv.server_port}", timeout=2).messages.create(
+            model="m", max_tokens=1, system="", messages=[])
